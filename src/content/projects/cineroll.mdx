@@ -104,6 +104,19 @@ Ask AI takes free text ("a slow 70s thriller") and turns it into filters with Ge
 
 Splitting the frontend (Next) from the backend (Express) makes auth the awkward part. I kept one identity with two consumers. Next owns sign-in — Auth.js v5, either a six-digit email OTP through Resend or Google — and writes sessions to the shared Neon database through the Prisma adapter. It issues a JWT that the Next BFF routes forward to Express, which verifies it statelessly with `jose` and a shared secret. No second user table, no session store on the Express side; the bridge is about one middleware file.
 
+### After launch: getting found, and staying up
+
+Going live changed what mattered. A discovery app nobody can find isn't one, so in November most of the work moved from the algorithms to search visibility and reliability:
+
+- **Pages people actually search for.** Award pages by body, year, category and genre, plus decade, country, language, mood and streaming pages, "most awarded" collections, random-film tools and a "what to watch tonight" picker. Each one is generated from the same clean catalog, so they cost data, not copywriting.
+- **Structured data and crawlability.** `ItemList`, `Organization`, `Person` and `Dataset` JSON-LD; split sitemaps for films, people, awards and streaming; a server-rendered home page with a descriptive `h1`; visible last-updated dates; descriptive poster alt text.
+- **Where to stream.** Film pages show subscription services per country (TMDB, data by JustWatch), and browse can filter by service. A Vercel cron refreshes a seventh of the catalog each day, so every film is rechecked weekly, and it only bumps `updatedAt` when the services actually change.
+- **Real people, not credit strings.** Award credits are parsed into a credits table with TMDB-verified person identities, so a director's page collects all their films, and old credit-line URLs redirect to the real person.
+- **Field performance, measured.** Core Web Vitals (LCP, INP, CLS) are reported into the same event table as everything else, with p75 per page type and INP split by which control caused it, so the home roll and browse filters are measured directly.
+- **Turning visitors into accounts.** Guests are invited to sign up after their third roll. The genres and "seen" films they picked as guests carry over into the new account, and each step of the funnel is tracked as an analytics event.
+
+The reliability fix was the real lesson. Each Vercel function instance holds its own database pool, and with a pool of 25 per instance, a handful of warm instances exhausted Neon's connection limit (Postgres error `53300`). The fix: a pool of 5 on the API and 3 on the frontend, with idle connections closed after 10 seconds.
+
 ## Under the hood
 
 The engineering is more the point of this project than the UI is, so a few of the choices grouped up.
@@ -137,16 +150,16 @@ Traffic picked up in late November and has held at roughly 100–200 visitors a 
 
 | Engineering metric | Result |
 |---|---|
-| Award-nomination rows resolved into one canonical catalog | Several thousand films (~5.3k in the benchmarked build), award history merged across all 4 award bodies |
+| Award-nomination rows resolved into one canonical catalog | **~9,200 titles** (features, shorts, documentaries and series), award history merged across all 4 award bodies |
 | Named algorithms shipped across the roll, Daily Picks, Ask AI & recommender | FNV-1a deterministic Daily-Pick scoring, two-stage retrieve-then-rerank (Ask AI), TF-IDF/cosine similarity, MMR diversity re-rank, Thompson-sampling lane bandit, softmax + ε-greedy sampling |
 | Entity-resolution API calls on a re-run of a known batch | **0** (idempotent merge) |
-| Typo-tolerant director search (`ILIKE '%kurosawa%'`, ~5.3k rows) | **0.1 ms** via `pg_trgm` GIN index — vs a full seq-scan + per-row ILIKE |
+| Typo-tolerant director search (`ILIKE '%kurosawa%'`, ~5.3k rows at benchmark time) | **0.1 ms** via `pg_trgm` GIN index — vs a full seq-scan + per-row ILIKE |
 | Filter + sort query (`contentType` + `imdbRating` + `genres @>`, top-N) | 5.8 ms (bitmap index scan on genres GIN + top-N heapsort) |
 | Server-side query time across the three hot query families | 0.1–5.8 ms, confirmed with `EXPLAIN ANALYZE` |
-| Recommender offline eval (recall@k / precision@k / MRR) | Harness + A/B bucketing wired end-to-end; **blocked on user signal** (no accounts yet have ≥5 held-out likes) |
+| Recommender A/B experiment | Harness + bucketing wired end-to-end; experiment 1 matched **0 eligible users**, because no account has ≥5 rated likes yet. Blocked on signal, not code |
 | TypeScript `any` count on the wire contract | 0 — shared `@cineroll/types` compiles on both sides |
 
-One caveat I won't dress up: the load-check on my laptop can't hit the sub-200 ms end-to-end target, but that's topology, not code. The bottleneck is the ~80–130 ms round-trip to Neon in us-east-1, not the 0.1–5.8 ms the queries actually take server-side. The real measurement is a deploy-time check with the app and DB co-located; the per-query evidence is already there.
+One caveat I won't dress up: the load-check on my laptop can't hit the sub-200 ms end-to-end target, but that's topology, not code. The bottleneck is the ~80–130 ms round-trip to Neon in us-east-1, not the 0.1–5.8 ms the queries actually take server-side. The fix is co-locating the functions and the database in one region; the per-query evidence is already there.
 
 ## Tradeoffs
 
@@ -154,11 +167,15 @@ One caveat I won't dress up: the load-check on my laptop can't hit the sub-200 m
 
 **Two servers and a JWT bridge, not Next API routes.** A separate Express API keeps the algorithm layer testable and load-checkable on its own, with its own middleware. The cost is a second server and the bridge between them — which turned out to be about one middleware file, so I'll take it.
 
-**`pg_trgm` in the database, not Algolia.** At ~5.3k rows, typo-tolerant search comes back in 0.1 ms. Algolia would mean an external service, a sync pipeline, and a bill, all to beat a search that's already instant. The thing I give up — real relevance tuning — doesn't matter until the catalog is orders of magnitude bigger.
+**`pg_trgm` in the database, not Algolia.** At ~5.3k rows it came back in 0.1 ms, and the catalog is still small at ~9,200. Algolia would mean an external service, a sync pipeline, and a bill, all to beat a search that's already instant. The thing I give up — real relevance tuning — doesn't matter until the catalog is orders of magnitude bigger.
 
-**In-memory LRU cache, not Redis.** One instance with a small hot set doesn't need a network cache; it needs the seams (`getOrSet`, `deleteByPrefix`). The interface is async and lines up with Redis, so swapping later is one class. What I lose — the cache is gone on restart and isn't shared across instances — doesn't bite until there's more than one instance.
+**In-memory cache and rate limits, not Redis.** A small hot set doesn't need a network cache; it needs the seams (`getOrSet`, `deleteByPrefix`). On Vercel that means every function instance keeps its own cache and its own rate-limit counters, so the effective limit is N× the configured one. I accepted that: a shared store would add a round-trip to every request to tighten limits that are defence in depth. The interface is async and lines up with Redis, so swapping later is one class.
 
 ## What I'd do differently
+
+**Size the database pool for serverless from day one.** A pool of 25 is sensible for one long-running server and wrong for many short-lived instances. It took a production outage (Neon error `53300`) to make that obvious; a small pool with an idle timeout should have been the default.
+
+**Build for search engines at launch, not after.** The award, year, category and streaming pages came after launch. Building them first would have given Google weeks longer to index the site.
 
 **Denormalize `totalNominations` at seed time.** The `nominationCount` filter is a sum across four award columns, which isn't indexable as it stands. A single denormalized column, filled during the seed, would make that filter indexable for free.
 
@@ -166,9 +183,13 @@ One caveat I won't dress up: the load-check on my laptop can't hit the sub-200 m
 
 ## Known limitations
 
-- **The BM25 reranker for Ask AI is designed, not shipped.** The local reranker currently scores by flat token overlap; the BM25 version (IDF weighting, TF saturation, length normalization) is specced but not built yet.
-- **The roll's anti-repeat is capped, not unbounded.** It rides in the query string, capped at 100 IDs — a true full-pool shuffle-bag over ~5.7k films would need server-side session state, which I deferred on purpose.
-- **"Already seen" and "Not interested" share one hide flag.** Both write `doNotSuggest`, so a film you only marked as seen comes back looking hidden on a later visit. Telling them apart on reload needs a dedicated backend flag.
+- **The recommender A/B test has no result yet.** It needs accounts with at least 5 rated likes, and none has that many so far.
+- **Ask AI always returns exactly N picks.** It has no "I can't answer that", so a prompt it can't satisfy still gets four confident-looking films. The BM25 reranker that would improve its ranking is designed but not built.
+- **Rate limits and the cache are per instance**, so on serverless the effective limit is N× the configured one.
+- **Streaming data is up to a week old**, and covers subscription services only.
+- **No CI pipeline on pull requests.** Validation relies on git hooks and the Vercel build.
+- **No uptime monitoring yet.** `/health` is ready for it.
+- **Series award bleed.** Same-titled series from different eras have historically merged award histories. A guard and repair scripts fix most cases, but a couple remain open.
 
 ## Architecture
 
@@ -203,7 +224,7 @@ One caveat I won't dress up: the load-check on my laptop can't hit the sub-200 m
  └──────────────────────────────────────────────────────────────────────┘
 ```
 
-It's a monorepo on npm workspaces: `frontend/` (Next.js), `backend/` (Express + Prisma + the pipeline), and `packages/types/` for the shared `@cineroll/types` contract. Every meaningful action becomes one typed `Event` row (15 event types, tagged with its A/B variant at write time), and that one table is what feeds the A/B funnels, the recommender metrics, and the taste learning — one source of truth instead of three tracking systems drifting apart.
+It's a monorepo on npm workspaces: `frontend/` (Next.js), `backend/` (Express + Prisma + the pipeline), and `packages/types/` for the shared `@cineroll/types` contract. Every meaningful action becomes one typed `Event` row (15 event types, tagged with its A/B variant at write time), and that one table is what feeds the A/B funnels, the recommender metrics, and the taste learning — one source of truth instead of three tracking systems drifting apart. In production, both apps run on Vercel, Vercel cron jobs refresh streaming data, and Vercel Analytics counts traffic and the sign-up funnel.
 
 ## Tech stack with versions
 
@@ -212,11 +233,12 @@ It's a monorepo on npm workspaces: `frontend/` (Next.js), `backend/` (Express + 
 | Frontend | Next.js 16 (App Router) + React 19 | Server Components for SEO and ISR; the BFF proxy holds the JWT so the browser never talks to Express directly |
 | Styling | Tailwind CSS v4 + Radix UI + Framer Motion | No global CSS beyond variables and resets — every style lives in its component |
 | Backend | Express 5 | A real server with its own middleware and algorithm layer, testable and load-checkable in isolation |
-| Database | PostgreSQL (Neon) + Prisma | The data is relational (films ↔ ratings ↔ watchlists ↔ users ↔ events); GIN array and `pg_trgm` indexes are the two things the product leans on |
+| Database | PostgreSQL (Neon) + Prisma 7 | The data is relational (films ↔ ratings ↔ watchlists ↔ users ↔ events); GIN array and `pg_trgm` indexes are the two things the product leans on |
 | Auth | Auth.js v5 + `jose` | Email OTP (Resend) and Google; one identity, JWT verified statelessly on the Express side |
 | Validation | Zod | At every boundary, the environment included (`config.ts`) |
 | LLM | Google Gemini | Ask AI free-text → filters; the model interprets, the database decides |
-| Deploy | Vercel (both apps) + Neon | Frontend as the main app, Express as a second service behind a `/api/backend/*` rewrite |
+| Streaming data | TMDB watch providers (data by JustWatch) | Subscription services per country, refreshed weekly by Vercel cron |
+| Deploy | Vercel (both apps) + Neon + Vercel Analytics | Frontend as the main app, Express as a second service behind a `/api/backend/*` rewrite |
 
 ---
 
