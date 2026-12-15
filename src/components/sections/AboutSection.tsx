@@ -5,7 +5,7 @@ interface ExperienceEntryProps {
   company: string;
   role: string;
   period: string;
-  location: string;
+  location?: string;
   description: React.ReactNode;
 }
 
@@ -23,7 +23,8 @@ function ExperienceEntry({
         <span className="shrink-0 text-sm tabular-nums text-muted">{period}</span>
       </div>
       <p className="text-sm font-medium text-muted">
-        {role}&nbsp;&nbsp;·&nbsp;&nbsp;{location}
+        {role}
+        {location && <>&nbsp;&nbsp;·&nbsp;&nbsp;{location}</>}
       </p>
       <div className="text-[0.9375rem] leading-[1.7] text-foreground/70">
         {description}
@@ -112,6 +113,16 @@ export function AboutSection() {
                       </ul>
                     }
                   />
+                  <ExperienceEntry
+                    company="Independent"
+                    role="Frontend Developer"
+                    period="Feb 2022 – May 2023"
+                    description={
+                      <ul className="flex list-disc flex-col gap-1.5 pl-4">
+                        <li>Built and deployed responsive web applications using React, Next.js, JavaScript, HTML, and CSS, implementing reusable components, API integrations, state management, form handling, and Git-based development workflows.</li>
+                      </ul>
+                    }
+                  />
                 </div>
               </div>
             </FadeIn>
@@ -127,7 +138,7 @@ export function AboutSection() {
                     Istanbul Technical University
                   </p>
                   <p className="text-sm text-muted">
-                    Bachelor of Architecture&nbsp;&nbsp;·&nbsp;&nbsp;2019 – 2024
+                    Bachelor of Science in Architecture&nbsp;&nbsp;·&nbsp;&nbsp;2019 – 2023
                   </p>
                 </div>
               </div>
