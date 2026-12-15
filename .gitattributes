@@ -1,0 +1,2 @@
+# Case studies and blog posts are prose, not code: keep them out of GitHub's language stats.
+src/content/** linguist-documentation
