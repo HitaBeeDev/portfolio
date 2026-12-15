@@ -148,7 +148,7 @@ export default async function CaseStudyPage({ params }: Props) {
         )}
 
         {/* External links */}
-        {(meta.liveUrl ?? meta.githubUrl) && (
+        {(meta.liveUrl ?? meta.githubUrl ?? meta.paperUrl) && (
           <div className="flex flex-wrap gap-2">
             {meta.liveUrl && (
               <a
@@ -168,6 +168,16 @@ export default async function CaseStudyPage({ params }: Props) {
                 className="inline-flex h-9 items-center gap-1.5 rounded-md border border-black/12 px-4 text-sm font-semibold transition-colors hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-white/12 dark:hover:bg-white/5"
               >
                 GitHub ↗
+              </a>
+            )}
+            {meta.paperUrl && (
+              <a
+                href={meta.paperUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-black/12 px-4 text-sm font-semibold transition-colors hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-offset-2 dark:border-white/12 dark:hover:bg-white/5"
+              >
+                Paper ↗
               </a>
             )}
           </div>

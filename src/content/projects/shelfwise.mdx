@@ -1,0 +1,189 @@
+export const meta = {
+  title: "Shelfwise — Hybrid-Search Bookshop",
+  description:
+    "A bilingual (EN/DE) bookshop whose catalog grows from Open Library on demand. The interesting parts are underneath the storefront: hybrid vector and full-text search fused inside Postgres, and a checkout that never charges anyone for a book that's already gone.",
+  stack: [
+    "Next.js 16",
+    "React 19",
+    "Tailwind CSS 4",
+    "TanStack Query 5",
+    "Zustand 5",
+    "NestJS 12",
+    "TypeScript 6",
+    "Zod 4",
+    "PostgreSQL 17 (Neon)",
+    "pgvector + pg_trgm",
+    "Prisma 7",
+    "Redis (Upstash) + BullMQ 6",
+    "Socket.IO 4",
+    "Stripe",
+    "Transformers.js 4",
+    "Vitest + Playwright + axe-core",
+    "Vercel",
+  ],
+  liveUrl: "https://shelfwise-project.vercel.app",
+  githubUrl: "https://github.com/HitaBeeDev/shelfWise",
+  date: "2026-12-15",
+  tags: ["full-stack", "typescript", "search", "postgres", "payments", "i18n"],
+}
+
+Shelfwise looks like a bookshop. Underneath, it's two hard problems I wanted to solve properly: search that understands what a reader means in two languages without a hosted search service, and checkout that stays correct when people are buying the same last copy at the same moment.
+
+## Problem
+
+The catalog isn't seeded once and frozen. When someone searches for a book Shelfwise doesn't have yet, it fetches candidates from Open Library, validates and deduplicates them, embeds them, and adds them to the shop. So search has to work across a catalog that is growing while people use it.
+
+Queries are messy, too. Someone types `cosy mystery under €15`, or `Krimi unter 15 Euro`, or a half-remembered title with a typo. A pure keyword index misses the intent. A pure vector index returns books that are "about the right vibe" but cost €40 or belong to the wrong genre. And a hosted search service would mean a sync pipeline and a bill for a catalog of a few thousand editions.
+
+Checkout has its own problem. Payments are authorised and captured asynchronously by Stripe webhooks, which arrive at least once, sometimes twice, and sometimes out of order. If two buyers go for the last copy, exactly one of them should get it, and the other must never be charged.
+
+Registration is deliberately left out, with GDPR in mind: *Explore the demo* opens a private demo account that is deleted on sign-out or after 24 hours idle.
+
+## Approach
+
+### Hybrid search, fused by rank
+
+A query first goes through a [deterministic EN/DE parser](https://github.com/HitaBeeDev/shelfWise/blob/main/apps/api/src/modules/search/parse-query.ts). Genre and price become **hard SQL constraints**. Only what's left (the mood, the topic) gets embedded. That split is the single most important decision in the search: the vector model never has to "understand" €15.
+
+Then up to ten ranked lists run against Postgres with the same shared filters: pgvector cosine distance, a weighted `tsvector`, trigram title similarity, author and series matches. They're combined with **Reciprocal Rank Fusion** (k = 60):
+
+```ts
+for (const { id } of list) {
+  if (seen.has(id)) continue; // one vote per list, at the best rank
+  seen.add(id);
+  rank += 1;
+  const hit = fused.get(id) ?? { id, score: 0, ranks: {} };
+  hit.score += 1 / (k + rank);
+  fused.set(id, hit);
+}
+```
+
+RRF uses ranks only. Cosine distance, `ts_rank` and trigram similarity live on completely different scales, and calibrating them against each other is a rabbit hole. Ranks sidestep the problem, and a book that appears in several lists naturally rises.
+
+Vector search always returns *something*, so it needs a floor. A vector hit is kept only if it has [supporting evidence](https://github.com/HitaBeeDev/shelfWise/blob/main/apps/api/src/modules/search/relevance-floor.ts) (a keyword, filter or author match), or its distance is ≤ 0.54. When nothing matches, the user gets spelling correction ("did you mean") and popular books that still respect every hard constraint, never an empty page.
+
+Embeddings are a quantized multilingual MiniLM (384 dimensions) running locally via ONNX. Each embedding is keyed by a content hash plus the model key, so changing the description or the model re-embeds exactly the books that need it.
+
+### Growing the catalog without hammering Open Library
+
+Open Library is a free, shared service, so the API treats it politely: a Lua rate limiter in Redis works across instances, concurrent identical requests are coalesced, results are served stale-while-revalidate, and one 429 puts every instance into a shared cool-down. Incoming editions are validated and deduplicated by ISBN, work and author; if two requests race to insert the same book, the unique-constraint conflict is caught and the loser retries against the winner's row.
+
+### Checkout: authorise → reserve → capture
+
+Stock is never touched at "Place order". The flow is:
+
+1. Stripe **authorises** the card (funds held, nothing charged).
+2. The `amount_capturable_updated` webhook locks the ordered product rows **in ID order**, then runs `stock = stock - q WHERE stock >= q` for each line. If any line is short, nothing is reserved and the order is cancelled. Nobody is charged, so nothing needs refunding.
+3. A background job **captures** the payment.
+
+Locking in a consistent order means two orders for overlapping books can't deadlock each other the classic way. An integration test fires 10 parallel orders at 3 copies and asserts exactly 3 reservations.
+
+Webhooks are at-least-once, so the Stripe event ID and all its effects commit in **one transaction**: a duplicate delivery hits a primary-key conflict and does nothing, and a failure rolls everything back. Captures use idempotency keys, exponential backoff and per-order job IDs, and a sweep re-queues any capture job that went missing.
+
+### One contract for 131 endpoints
+
+Every endpoint is declared once in a [shared contract](https://github.com/HitaBeeDev/shelfWise/blob/main/packages/shared/src/contract.ts) with Zod request and response schemas and one of six access levels. From that single source the project derives the auth guard, rate-limit tiers, the typed frontend client, response validation, MSW mocks and a conformance spec that fails if the API and the contract drift.
+
+### Sessions across tabs
+
+The access token lives only in memory; the refresh token sits in an httpOnly cookie. Rotation is a **Lua compare-and-swap** in Redis: presenting the current secret rotates it, presenting the just-replaced one within a short grace window is accepted (another tab got there first), and presenting anything older revokes the whole session as token reuse. On the client, the Web Locks API serialises refreshes so multiple tabs don't stampede.
+
+### Frontend
+
+- **Rendering:** Cache Components and async Server Components. Uncached book pages render a static shell, then fill from the tag cache. When the API writes, it clears the same tags in Redis and Next.js.
+- **Streaming:** each homepage section has its own Suspense and error boundary, so a slow or failing section doesn't take the page down.
+- **State:** TanStack Query for server state, Zustand for client and UI state. Cart updates are optimistic, serialised in one mutation scope, and reconciled once the queue empties; an error refetches.
+- **i18n:** `/` is English, `/de` is German. Messages are typed, so a missing German key fails compilation instead of shipping a blank label.
+- **Live admin feed:** orders are published to Redis only *after* commit, then pushed over Socket.IO. The client reconnects with jittered backoff, a fresh token and a catch-up for missed orders.
+- **Motion:** View Transitions for the cover morph and page fade, turned off under `prefers-reduced-motion`.
+
+## Measurable outcome
+
+Local measurements from November–December 2026, except Lighthouse, which is PageSpeed Insights on the live site (15 December 2026).
+
+| Metric | Result |
+|---|---|
+| Search relevance, nDCG@10 (45 labelled queries) | Hybrid **0.692** vs vector-only 0.593 vs keyword-only 0.553 |
+| Ranking latency (374 books, uncached, no HTTP) | **7.1 ms p50** · 13.9 ms p95 |
+| Exact vector scan, 3,062 editions | 4.6 ms p50 |
+| Response cache over HTTP | Hit 0.5–0.7 ms p50 · miss 1.3–5.6 ms |
+| End-to-end search | 0.8–5.3 s when waiting on Open Library · 3–4 ms on repeat |
+| Concurrency test | 10 parallel orders · 3 copies → exactly **3** reservations |
+| Tests | 1,193 API unit · 469 API integration (real Postgres + Redis) · 407 web · 145 data pipeline |
+| API coverage | 91% lines · 79% branches |
+| Lighthouse desktop | Performance 89 · Accessibility 96 · Best Practices 96 · SEO 100 · LCP 0.8 s |
+| Lighthouse mobile | Performance 81 · Accessibility 96 · Best Practices 96 · SEO 100 · LCP 3.2 s |
+| Accessibility | axe, WCAG 2.2 A/AA rules · 5 flows · light and dark |
+
+The hybrid number is the one I care about most: fusing the lists beat the best single retriever by about 17% on nDCG@10. The Lighthouse scores aren't 100 yet, and the mobile LCP is the main thing I'm still working on.
+
+## Tradeoffs
+
+**Exact vector scan, no HNSW index.** Filters apply *before* distance, so a price or genre constraint can never push the right book out of an approximate top-k. The cost is linear: 4.6 ms p50 at 3,062 editions. That's fine at this size, and an HNSW index becomes worth it well before the catalog is 100× bigger.
+
+**Vectors and full text in Postgres, not a search service.** One query handles filters, stock and rank, and there's nothing to keep in sync. The cost is that ranking is split across SQL and TypeScript.
+
+**Local inference.** No per-query cost and no network hop, but the small model is weak on tone, and it peaks at 504 MiB of memory (local Linux VM).
+
+**Authorise → reserve → capture.** Nobody is ever charged for a lost last copy. The cost is that capture can fail separately, which is why there are retries and a sweep.
+
+**Access token in memory.** It can't be read from storage, but it also means server rendering never has user data.
+
+**Redis fails open for the shop, closed for sessions.** If Redis goes down, the catalog, search, cart and ordering keep working, but there are no rate limits, sign-in returns 503 and captures wait.
+
+**A separate worker.** Slow jobs never block requests. On Vercel there's no long-running worker, so jobs run inline there.
+
+## What I'd do differently
+
+**Set up CI from the first commit.** The test suite is large, but nothing runs it on every push yet. Adding CI now means fixing the flaky parallel integration tests first, which would have been cheaper to prevent early.
+
+**Give each integration test worker its own database.** Sharing one database was quicker to set up, and it's the reason the parallel runs are occasionally flaky.
+
+## Known limitations
+
+- **No CI.** Tests run locally only.
+- **Integration tests share one database**, so they're occasionally flaky in parallel.
+- **No worker in `render.yaml`**, and Sentry and the Render blueprint are configured but not deployed.
+- **First Open Library searches take 1–6 s**, until the results are cached and added to the catalog.
+- **Mood queries without matching words rank poorly**: the small embedding model doesn't capture tone well.
+
+## Architecture
+
+```
+ Browser ──HTML──────────► Next.js 16 (Server Components, tag cache)
+    │                          ▲
+    │ REST · WebSocket         │ reads · revalidation
+    ▼                          ▼
+ NestJS API ───────────────────┘
+   ├─ search · cart · orders · auth · stock · webhooks
+   ├─► PostgreSQL 17   pgvector · tsvector · pg_trgm · source of truth
+   ├─► Redis           queues · sessions · rate limits · cache
+   ├─► Open Library    rate-limited · coalesced · stale-while-revalidate
+   └─► Stripe          intents · webhooks
+          │
+ Redis ──BullMQ──► Worker
+                     ├─ captures ──► Stripe
+                     ├─ email ─────► Resend / SMTP
+                     ├─ embeddings, sweeps ──► PostgreSQL
+```
+
+The API handles everything synchronous: search, cart, orders, authorisation, stock reservation and webhooks. The worker handles what can wait: captures, email, embeddings and sweeps. PostgreSQL is the source of truth; Redis holds only queues, sessions, rate limits and cache. It's a Turborepo + pnpm monorepo: `apps/web`, `apps/api`, and `packages/shared` for the contract.
+
+## Tech stack with versions
+
+| Layer | Choice | Why |
+|---|---|---|
+| Frontend | Next.js 16 + React 19, Tailwind CSS 4 | Cache Components and streaming Server Components; tag-based invalidation shared with the API |
+| Client state | TanStack Query 5 + Zustand 5 | Server state and UI state kept apart; optimistic, serialised cart mutations |
+| Backend | NestJS 12, Zod 4, OpenAPI, Pino | Guards and rate limits derived from one Zod contract |
+| Database | PostgreSQL 17 (Neon) + Prisma 7 | Filters, stock and ranking in one query; row locks for reservations |
+| Search & ML | pgvector, `pg_trgm`, Transformers.js 4, multilingual MiniLM (ONNX) | Hybrid retrieval with no hosted search service and no per-query cost |
+| Jobs & real time | Redis (Upstash), BullMQ 6, Socket.IO 4 | Background captures and embeddings; post-commit live order feed |
+| Auth & payments | JWT (`jose`), Argon2id, Stripe (test mode) | In-memory access token, rotated refresh token, authorise-then-capture |
+| Testing | Vitest, Supertest, Playwright, axe-core, MSW | Integration tests against real Postgres and Redis |
+| Tooling | TypeScript 6, Turborepo, pnpm 12, ESLint 10, Husky | One typed monorepo |
+| Deploy | Vercel + Neon + Upstash | The API runs inside the website so both deploy as one Vercel project |
+
+---
+
+*Book data and covers come from Open Library; awards from Wikidata (CC0). Payments and deliveries are simulated, and prices and stock are generated.*

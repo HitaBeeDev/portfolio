@@ -16,5 +16,7 @@ export interface Project {
   category: ProjectCategory;
   liveUrl?: string;
   githubUrl?: string;
+  /** Published paper (DOI link) */
+  paperUrl?: string;
   hasCaseStudy: boolean;
 }

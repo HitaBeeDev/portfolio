@@ -1,5 +1,6 @@
 import type { Project } from "@/types/project";
 
+// Display order is array order. CineRoll is pinned first; keep it at the top.
 export const projects: Project[] = [
   {
     slug: "cineroll",
@@ -45,6 +46,7 @@ export const projects: Project[] = [
     ],
     category: "desktop",
     githubUrl: "https://github.com/atorkayesh/DEMATELab",
+    paperUrl: "https://doi.org/10.1016/j.softx.2026.103172",
     hasCaseStudy: true,
   },
   {
@@ -65,6 +67,34 @@ export const projects: Project[] = [
     ],
     category: "desktop",
     githubUrl: "https://github.com/atorkayesh/PolicyCoherenceKit",
+    paperUrl: "https://doi.org/10.1016/j.softx.2026.103149",
+    hasCaseStudy: true,
+  },
+  {
+    slug: "shelfwise",
+    name: "Shelfwise",
+    description:
+      "Bilingual (EN/DE) bookshop whose catalog grows from Open Library on demand — hybrid vector + full-text search, transactional checkout, and a Next.js frontend and NestJS API sharing one typed contract.",
+    problem:
+      "Search has to understand \"cosy mystery under €15\" in English or German without a hosted search service, and checkout must never charge someone for the last copy another buyer just took. Shelfwise fuses up to ten ranked lists (pgvector, weighted tsvector, trigram) with Reciprocal Rank Fusion inside Postgres, and reserves stock all-or-nothing under ID-ordered row locks between Stripe authorisation and capture.",
+    stack: [
+      "Next.js 16",
+      "React 19",
+      "NestJS 12",
+      "TypeScript 6",
+      "PostgreSQL 17",
+      "pgvector",
+      "Prisma 7",
+      "Redis",
+      "BullMQ",
+      "Stripe",
+      "TanStack Query",
+      "Zod 4",
+      "Playwright",
+    ],
+    category: "full-stack",
+    liveUrl: "https://shelfwise-project.vercel.app",
+    githubUrl: "https://github.com/HitaBeeDev/shelfWise",
     hasCaseStudy: true,
   },
   {

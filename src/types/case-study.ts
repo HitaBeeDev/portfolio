@@ -4,6 +4,8 @@ export interface CaseStudyMeta {
   stack: string[];
   liveUrl?: string;
   githubUrl?: string;
+  /** Published paper (DOI link) */
+  paperUrl?: string;
   date: string;
   tags: string[];
 }
