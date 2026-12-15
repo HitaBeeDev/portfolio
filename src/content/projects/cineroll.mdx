@@ -124,9 +124,18 @@ The engineering is more the point of this project than the UI is, so a few of th
 
 ## Measurable outcome
 
-It's finished but not launched — I've parked the launch until the product is fully done — so the honest numbers here are engineering measurements, not signups. Where something depends on real users, I've said so rather than invented a figure.
+CineRoll is live at [cineroll.de](https://cineroll.de) with real users. Vercel Analytics for production, over the last three months (mid-September to 15 December 2026):
 
-| Metric | Result |
+| Real-world usage | Result |
+|---|---|
+| Unique visitors | **3,363** |
+| Page views | **5,332** |
+| Visitors referred by Google search | 218 |
+| Bounce rate | 94% |
+
+Traffic was close to zero until late November, spiked to about 800 visitors in a day, and has held at roughly 100–200 a day since. The engineering measurements below are from my own runs.
+
+| Engineering metric | Result |
 |---|---|
 | Award-nomination rows resolved into one canonical catalog | Several thousand films (~5.3k in the benchmarked build), award history merged across all 4 award bodies |
 | Named algorithms shipped across the roll, Daily Picks, Ask AI & recommender | FNV-1a deterministic Daily-Pick scoring, two-stage retrieve-then-rerank (Ask AI), TF-IDF/cosine similarity, MMR diversity re-rank, Thompson-sampling lane bandit, softmax + ε-greedy sampling |
