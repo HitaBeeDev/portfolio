@@ -150,7 +150,7 @@ Traffic picked up in late November and has held at roughly 100–200 visitors a 
 
 | Engineering metric | Result |
 |---|---|
-| Award-nomination rows resolved into one canonical catalog | **~9,200 titles** (features, shorts, documentaries and series), award history merged across all 4 award bodies |
+| Award-nomination rows resolved into one canonical catalog | **over 9,000** award-nominated and -winning films and series, award history merged across all 4 award bodies |
 | Named algorithms shipped across the roll, Daily Picks, Ask AI & recommender | FNV-1a deterministic Daily-Pick scoring, two-stage retrieve-then-rerank (Ask AI), TF-IDF/cosine similarity, MMR diversity re-rank, Thompson-sampling lane bandit, softmax + ε-greedy sampling |
 | Entity-resolution API calls on a re-run of a known batch | **0** (idempotent merge) |
 | Typo-tolerant director search (`ILIKE '%kurosawa%'`, ~5.3k rows at benchmark time) | **0.1 ms** via `pg_trgm` GIN index — vs a full seq-scan + per-row ILIKE |
@@ -167,7 +167,7 @@ One caveat I won't dress up: the load-check on my laptop can't hit the sub-200 m
 
 **Two servers and a JWT bridge, not Next API routes.** A separate Express API keeps the algorithm layer testable and load-checkable on its own, with its own middleware. The cost is a second server and the bridge between them — which turned out to be about one middleware file, so I'll take it.
 
-**`pg_trgm` in the database, not Algolia.** At ~5.3k rows it came back in 0.1 ms, and the catalog is still small at ~9,200. Algolia would mean an external service, a sync pipeline, and a bill, all to beat a search that's already instant. The thing I give up — real relevance tuning — doesn't matter until the catalog is orders of magnitude bigger.
+**`pg_trgm` in the database, not Algolia.** At ~5.3k rows it came back in 0.1 ms, and the catalog is still small at just over 9,000 titles. Algolia would mean an external service, a sync pipeline, and a bill, all to beat a search that's already instant. The thing I give up — real relevance tuning — doesn't matter until the catalog is orders of magnitude bigger.
 
 **In-memory cache and rate limits, not Redis.** A small hot set doesn't need a network cache; it needs the seams (`getOrSet`, `deleteByPrefix`). On Vercel that means every function instance keeps its own cache and its own rate-limit counters, so the effective limit is N× the configured one. I accepted that: a shared store would add a round-trip to every request to tighten limits that are defence in depth. The interface is async and lines up with Redis, so swapping later is one class.
 
